@@ -38,6 +38,74 @@ function formatJSON(source,spaces=2){
     else if(token===',')out+=',\n'+pad();else if(token===':')out+=': ';else out+=token;
   });return out;
 }
+// Log output sometimes escapes only the XML attribute delimiters. Leave character
+// data, CDATA, comments and correctly quoted attributes byte-for-byte intact.
+function repairXMLAttributes(source){
+ const parts=[], mark=/<!--|<!\[CDATA\[|<\?|<[\w:\u0080-\uFFFF-]+/g;
+ const attr=/\s+[^\s=/<>]+\s*=\s*/y;
+ let last=0,m;
+ while((m=mark.exec(source))){
+  const start=m.index, kind=m[0];
+  if(kind==='<!--'||kind==='<![CDATA['||(kind==='<?'&&!/^xml\s/i.test(source.slice(mark.lastIndex,mark.lastIndex+4)))){
+   const stop=kind==='<!--'?'-->':kind==='<?'?'?>':']]>',end=source.indexOf(stop,mark.lastIndex);
+   if(end<0)break;mark.lastIndex=end+stop.length;continue;
+  }
+  let i=mark.lastIndex+(kind==='<?'?3:0);
+  for(;;){
+   attr.lastIndex=i;if(!attr.exec(source))break;
+   i=attr.lastIndex;const escaped=source[i]==='\\', q=source[i+(escaped?1:0)];
+   if(q!=='"'&&q!=="'")break;
+   const end=source.indexOf(q,i+(escaped?2:1));if(end<0)break;
+   if(escaped){
+    if(source[end-1]!=='\\')break;
+    parts.push(source.slice(last,i),source.slice(i+1,end-1));last=end;
+   }
+   i=end+1;mark.lastIndex=i;
+  }
+ }
+ return parts.length?parts.join('')+source.slice(last):source;
+}
+function embeddedJSON(text){
+ let value=text.trim();
+ if(!/^[\[{" ]/.test(value))return null;
+ try{value=normalizeJSON(value);return /^[\[{]/.test(value)?value:null}catch{return null}
+}
+// Read direct children from raw token spans; never serialize numeric values.
+function* jsonChildren(source){
+ const token=/"(?:\\[\s\S]|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g;
+ const first=token.exec(source)?.[0];if(first!=='{'&&first!=='[')return;
+ let index=0,m;
+ while((m=token.exec(source))){
+  if(m[0]===',')continue;if(m[0]==='}'||m[0]===']')return;
+  let label;
+  if(first==='{'){const key=JSON.parse(m[0]);label=/^[A-Za-z_$][\w$]*$/.test(key)?'.'+key:'['+JSON.stringify(key)+']';token.exec(source);m=token.exec(source)}else label='['+(index++)+']';
+  const start=m.index,t=m[0];let body;
+  if(t==='{'||t==='['){
+   let depth=1;while(depth&&(m=token.exec(source))){if(m[0]==='{'||m[0]==='[')depth++;if(m[0]==='}'||m[0]===']')depth--}
+   body=source.slice(start,token.lastIndex);
+  }else if(t.startsWith('"'))body=embeddedJSON(JSON.parse(t));
+  if(body)yield {label,body,encoded:t.startsWith('"')};
+ }
+}
+function* xmlChildren(source){
+ const doc=new DOMParser().parseFromString(source,'application/xml');
+ const walk=doc.createTreeWalker(doc,1);let el;
+ while((el=walk.nextNode())){
+  if(el.childElementCount)continue;
+  const payload=el.textContent.trim().replace(/^\d+@(?=\s*[\[{])/,'');
+  let body=embeddedJSON(payload);
+  // Some logs double each backslash in an otherwise unescaped XML text node.
+  if(!body&&/^[\[{]/.test(payload)&&payload.includes('\\\\'))body=embeddedJSON(payload.replace(/\\\\/g,'\\'));
+  if(!body)continue;
+  const path=[];for(let n=el;n&&n.nodeType===1;n=n.parentNode){
+   let pos=1;for(let p=n.previousElementSibling;p;p=p.previousElementSibling)if(p.tagName===n.tagName)pos++;
+   path.unshift(n.tagName+(pos>1?'['+pos+']':''));
+  }
+  const key=el.parentElement?.firstElementChild;
+  yield {label:'/'+path.join('/'),hint:key?.tagName==='Key'?key.textContent:'',body,encoded:true};
+ }
+}
+
 function browserValidate(source){
  const doc=new DOMParser().parseFromString(source,'application/xml');
  const errors=doc.getElementsByTagNameNS('*','parsererror');
@@ -45,7 +113,7 @@ function browserValidate(source){
 }
 function formatXML(source,spaces=2,validate=browserValidate){
  if(/<!DOCTYPE\b/i.test(source))throw new Error('暂不支持含 DTD 的 XML，请移除 DOCTYPE 后再格式化。');
- validate(source);
+ try{validate(source)}catch(error){const repaired=repairXMLAttributes(source);if(repaired===source)throw error;validate(repaired);source=repaired}
  const tokens=source.match(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+/g)||[];
  const tree={children:[]},stack=[tree];
  for(const raw of tokens){
@@ -115,5 +183,5 @@ function mergeBackup(current,incoming,makeId){
  next.trash=[...(next.trash||[]),...(data.trash||[]).map(t=>t.kind==='folder'?{id:makeId(),kind:'folder',deletedAt:t.deletedAt,folder:{id:mapFolder(t.folder.id),name:t.folder.name},documents:t.documents.map(mapDocument)}:{id:makeId(),kind:'document',deletedAt:t.deletedAt,folderName:t.folderName,document:mapDocument(t.document)})];
  return validateBackup(next);
 }
-const api={formatJSON,formatXML,validateBackup,restoreQuotes,normalizeJSON,trashFolder,trashDocument,restoreTrash,mergeBackup};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.FormatCore=api;
+const api={jsonChildren,xmlChildren,repairXMLAttributes,formatJSON,formatXML,validateBackup,restoreQuotes,normalizeJSON,trashFolder,trashDocument,restoreTrash,mergeBackup};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.FormatCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
