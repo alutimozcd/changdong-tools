@@ -44,7 +44,38 @@ function setType(next){type=next;document.querySelectorAll('[data-type]').forEac
 function lines(text){return text.split('\n').length}
 function updateInput(){const text=$('source').value;$('input-info').textContent=text.length.toLocaleString()+' 字符 · '+lines(text)+' 行';$('input-lines').textContent=Array.from({length:Math.min(lines(text),20000)},(_,i)=>i+1).join('\n');$('input-lines').scrollTop=$('source').scrollTop;updateProgress('input')}
 function escapeHTML(s){return s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+// Keep controls outside the selectable JSON. Only visible rows need buttons.
+function nodeCopyRail(editor,rail){
+ let source='',rows=new Map(),frame=0;
+ const buttons=new Map();
+ function draw(){
+  frame=0;if(!rows.size||!editor.clientHeight)return;
+  const style=getComputedStyle(editor),height=parseFloat(style.lineHeight);
+  const top=parseFloat(style.paddingTop)-editor.scrollTop;
+  const start=Math.max(0,Math.floor(-top/height)),end=Math.ceil((editor.clientHeight-top)/height);
+  for(const [row,button] of buttons)if(row<start||row>=end){button.remove();buttons.delete(row)}
+  for(let row=start;row<end;row++){
+   const entry=rows.get(row);if(!entry)continue;
+   let button=buttons.get(row);
+   if(!button){
+    button=document.createElement('button');button.type='button';button.className='node-copy';
+    const name='复制'+entry.kind+'：'+entry.label;
+    button.title=name;button.setAttribute('aria-label',name+'（第 '+(row+1)+' 行）');
+    button.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>';
+    button.onclick=()=>copyText(FormatCore.formatJSON(entry.body??source.slice(entry.start,entry.end),Number($('indent').value)),'已复制'+entry.kind+'：'+entry.label);
+    rail.append(button);buttons.set(row,button);
+   }
+   button.style.top=(top+row*height)+'px';button.style.height=height+'px';
+  }
+ }
+ function schedule(){if(!frame)frame=requestAnimationFrame(draw)}
+ editor.addEventListener('scroll',schedule,{passive:true});new ResizeObserver(schedule).observe(editor);
+ return value=>{source=value;rows=FormatCore.copyableLines(value);buttons.clear();rail.replaceChildren();rail.hidden=!rows.size;schedule()};
+}
+const resultRail=nodeCopyRail($('result'),$('result-node-rail')),inspectRail=nodeCopyRail($('inspect-code'),$('inspect-node-rail'));
+
 function renderResult(){
+ resultRail(type==="JSON"?output:"");
  $('result').textContent=output||'格式化后的内容会显示在这里。';
  if(output&&type==='JSON'&&output.length<300000){$('result').innerHTML=output.replace(/"(?:\\[\s\S]|[^"\\])*"\s*:|"(?:\\[\s\S]|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[&<>]/g,token=>{if(/^[&<>]$/.test(token))return escapeHTML(token);const cls=token.startsWith('"')?(token.trimEnd().endsWith(':')?'tok-key':'tok-string'):/^(true|false|null)$/.test(token)?'tok-literal':'tok-number';return '<span class="'+cls+'">'+escapeHTML(token)+'</span>'})}
  $('output-lines').textContent=Array.from({length:Math.min(lines(output),20000)},(_,i)=>i+1).join('\n');$('output-info').textContent=output?output.length.toLocaleString()+' 字符 · '+lines(output)+' 行':'等待格式化';$('inspect').disabled=!output;$('copy').disabled=!output;$('download').disabled=!output;updateProgress('output');
@@ -97,7 +128,7 @@ function inspectSelect(item,button){
  const path=inspectLevel.path+item.label;
  $('inspect-path').textContent=path;$('inspect-kind').textContent=item.encoded?'已解码的 JSON':'JSON 子节点';
  inspectText=FormatCore.formatJSON(item.body,Number($('indent').value));
- $('inspect-code').textContent=inspectText;$('inspect-code').scrollTop=0;
+ inspectRail(inspectText);$('inspect-code').textContent=inspectText;$('inspect-code').scrollTop=0;
  $('inspect-down').disabled=FormatCore.jsonChildren(item.body).next().done;
 }
 function inspectOpenLevel(iter,path,restore){
@@ -124,7 +155,7 @@ $('inspect-up').onclick=()=>{
  const prev=inspectParents.pop();inspectOpenLevel(prev.body?FormatCore.jsonChildren(prev.body):inspectionRoot(),prev.path,prev);inspectLevel.parentBody=prev.body;
 };
 $('inspect-copy').onclick=()=>copyText(inspectText,'已复制当前 JSON 片段');
-$('inspect-dialog').addEventListener('close',()=>{inspectParents=[];inspectSelected=null;inspectLevel=null;inspectText='';$('inspect-list').replaceChildren();$('inspect-code').textContent=''});
+$('inspect-dialog').addEventListener('close',()=>{inspectParents=[];inspectSelected=null;inspectLevel=null;inspectText='';$('inspect-list').replaceChildren();inspectRail('');$('inspect-code').textContent=''});
 
 $('download').onclick=()=>downloadFile(output,filename(library.documents.find(d=>d.id===activeId)?.name||'formatted')+'.'+type.toLowerCase(),type==='JSON'?'application/json;charset=utf-8':'application/xml;charset=utf-8');
 async function importFile(file){if(!file)return;if(file.size>5e6){status('文件超过 5 MB 上限。',true);return}if(!canLeave())return;try{const content=await file.text();activeId=null;setType(file.name.toLowerCase().endsWith('.xml')||content.trim().startsWith('<')?'XML':'JSON');$('source').value=content.replace(/^\uFEFF/,'');changed();syncActive();renderFolders();format()}catch(e){status('文件读取失败：'+e.message,true)}}

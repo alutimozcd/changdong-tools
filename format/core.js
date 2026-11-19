@@ -183,5 +183,34 @@ function mergeBackup(current,incoming,makeId){
  next.trash=[...(next.trash||[]),...(data.trash||[]).map(t=>t.kind==='folder'?{id:makeId(),kind:'folder',deletedAt:t.deletedAt,folder:{id:mapFolder(t.folder.id),name:t.folder.name},documents:t.documents.map(mapDocument)}:{id:makeId(),kind:'document',deletedAt:t.deletedAt,folderName:t.folderName,document:mapDocument(t.document)})];
  return validateBackup(next);
 }
-const api={jsonChildren,xmlChildren,repairXMLAttributes,formatJSON,formatXML,validateBackup,restoreQuotes,normalizeJSON,trashFolder,trashDocument,restoreTrash,mergeBackup};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.FormatCore=api;
+// Index the formatted text without converting numeric values to JS numbers.
+// Each child value in pretty JSON starts on its own line.
+function copyableLines(source){
+ const rows=new Map();
+ if(!source.includes('\n'))return rows;
+ const tokens=/"(?:\\[\s\S]|[^"\\])*"|[{}\[\],\n]/g,stack=[];
+ let row=0,m;
+ while((m=tokens.exec(source))){
+  const t=m[0],p=stack[stack.length-1];
+  if(t==='\n'){row++;continue}
+  if(t===','){if(p?.array)p.index++;continue}
+  if(t==='}'||t===']'){const frame=stack.pop();if(frame.entry)frame.entry.end=tokens.lastIndex;continue}
+  if(t[0]==='"'&&source[tokens.lastIndex]===':'){p.key=JSON.parse(t);continue}
+  const label=p?.array?'第 '+(p.index+1)+' 项':p?.key;
+  if(t==='{'||t==='['){
+   const entry=p?{start:m.index,end:0,label,kind:t==='['?'数组':'对象'}:null;
+   if(entry)rows.set(row,entry);
+   stack.push({entry,array:t==='[',index:0,key:''});
+  }else if(p&&t[0]==='"'){
+   const value=JSON.parse(t);
+   if(/^[\s]*[\[{" ]/.test(value)){
+    const body=embeddedJSON(value);
+    if(body)rows.set(row,{label,body,kind:'内部 JSON'});
+   }
+  }
+ }
+ return rows;
+}
+
+const api={copyableLines,jsonChildren,xmlChildren,repairXMLAttributes,formatJSON,formatXML,validateBackup,restoreQuotes,normalizeJSON,trashFolder,trashDocument,restoreTrash,mergeBackup};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.FormatCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
