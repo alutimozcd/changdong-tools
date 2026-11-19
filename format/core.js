@@ -111,9 +111,36 @@ function browserValidate(source){
  const errors=doc.getElementsByTagNameNS('*','parsererror');
  if(errors.length)throw new Error(errors[0].textContent.trim().slice(0,400));
 }
+// Accept a copied JSON string value with or without its outer quotes.
+// Prefer the least invasive valid representation: literal XML, then an
+// attribute-only repair, then one complete JSON transport layer at a time.
+function readXMLInput(source,validate){
+ let candidate=source,parseError;
+ for(let layer=0;layer<=6;layer++){
+  if(/<!DOCTYPE\b/i.test(candidate))throw new Error('暂不支持含 DTD 的 XML，请移除 DOCTYPE 后再格式化。');
+  try{validate(candidate);return candidate}catch(error){parseError=error}
+  const trimmed=candidate.trim();
+  if(trimmed.startsWith('<')){
+   const repaired=repairXMLAttributes(candidate);
+   if(repaired!==candidate){
+    try{validate(repaired);return repaired}catch(error){parseError=error}
+   }
+  }
+  if(layer===6)break;
+  let decoded;
+  try{
+   if(trimmed.startsWith('"')&&trimmed.endsWith('"'))decoded=JSON.parse(trimmed);
+   else if(trimmed.includes('\\')&&/^(?:<|\\)/.test(trimmed))decoded=JSON.parse('"'+trimmed+'"');
+   else break;
+  }catch{break}
+  if(typeof decoded!=='string'||decoded===candidate)break;
+  candidate=decoded;
+ }
+ throw parseError;
+}
+
 function formatXML(source,spaces=2,validate=browserValidate){
- if(/<!DOCTYPE\b/i.test(source))throw new Error('暂不支持含 DTD 的 XML，请移除 DOCTYPE 后再格式化。');
- try{validate(source)}catch(error){const repaired=repairXMLAttributes(source);if(repaired===source)throw error;validate(repaired);source=repaired}
+ source=readXMLInput(source,validate);
  const tokens=source.match(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+/g)||[];
  const tree={children:[]},stack=[tree];
  for(const raw of tokens){
