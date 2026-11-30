@@ -239,5 +239,37 @@ function copyableLines(source){
  return rows;
 }
 
-const api={copyableLines,jsonChildren,xmlChildren,repairXMLAttributes,formatJSON,formatXML,validateBackup,restoreQuotes,normalizeJSON,trashFolder,trashDocument,restoreTrash,mergeBackup};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.FormatCore=api;
+// Index line ranges in the raw text. Strings, comments and CDATA are opaque:
+// their brackets and markup must never be mistaken for structural boundaries.
+function foldingRanges(source,type){
+ const ranges=[],stack=[];
+ const token=type==='JSON'?/"(?:\\[\s\S]|[^"\\])*"|[{}\[\]]|\n/g:/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+/g;
+ let row=0,m;
+ while((m=token.exec(source))){
+  const raw=m[0],start=row;
+  for(let i=0;i<raw.length;i++)if(raw[i]==='\n')row++;
+  if(type==='JSON'){
+   if(raw==='{'||raw==='[')stack.push({start,kind:raw==='['?'数组':'对象'});
+   else if(raw==='}'||raw===']'){const open=stack.pop();if(open&&row>open.start)ranges.push({...open,end:row})}
+  }else if(/^<\//.test(raw)){
+   const open=stack.pop(),lineEnd=source.indexOf('\n',token.lastIndex);
+   if(open?.aligned&&row>open.start&&!source.slice(token.lastIndex,lineEnd<0?source.length:lineEnd).trim())ranges.push({start:open.start,end:row,kind:open.kind});
+  }else if(/^<(?![!?/])/.test(raw)&&! /\/\s*>$/.test(raw)){
+   const lineStart=source.lastIndexOf('\n',m.index-1)+1;
+   stack.push({start,aligned:!source.slice(lineStart,m.index).trim(),kind:raw.match(/^<([^\s/>]+)/)[1]});
+  }
+ }
+ return ranges.sort((a,b)=>a.start-b.start||b.end-a.end).filter((range,i,all)=>!i||range.start!==all[i-1].start);
+}
+function foldedView(lines,ranges,collapsed){
+ const starts=new Map(ranges.map(range=>[range.start,range])),rows=[],visible=[];
+ for(let row=0;row<lines.length;row++){
+  rows.push(row);const range=starts.get(row);
+  if(range&&collapsed.has(row)){visible.push(lines[row]+' … '+lines[range.end].trimStart());row=range.end}
+  else visible.push(lines[row]);
+ }
+ return {text:visible.join('\n'),rows};
+}
+
+const api={foldingRanges,foldedView,copyableLines,jsonChildren,xmlChildren,repairXMLAttributes,formatJSON,formatXML,validateBackup,restoreQuotes,normalizeJSON,trashFolder,trashDocument,restoreTrash,mergeBackup};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.FormatCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

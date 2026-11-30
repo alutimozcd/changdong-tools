@@ -46,7 +46,7 @@ function updateInput(){const text=$('source').value;$('input-info').textContent=
 function escapeHTML(s){return s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 // Keep controls outside the selectable JSON. Only visible rows need buttons.
 function nodeCopyRail(editor,rail){
- let source='',rows=new Map(),frame=0;
+ let source='',sourceRows=new Map(),rows=new Map(),frame=0;
  const buttons=new Map();
  function draw(){
   frame=0;if(!rows.size||!editor.clientHeight)return;
@@ -70,16 +70,67 @@ function nodeCopyRail(editor,rail){
  }
  function schedule(){if(!frame)frame=requestAnimationFrame(draw)}
  editor.addEventListener('scroll',schedule,{passive:true});new ResizeObserver(schedule).observe(editor);
- return value=>{source=value;rows=FormatCore.copyableLines(value);buttons.clear();rail.replaceChildren();rail.hidden=!rows.size;schedule()};
+ return (value,visibleRows=null)=>{
+  if(source!==value){source=value;sourceRows=FormatCore.copyableLines(value)}
+  rows=visibleRows?new Map(visibleRows.flatMap((original,visible)=>sourceRows.has(original)?[[visible,sourceRows.get(original)]]:[])):sourceRows;
+  buttons.clear();rail.replaceChildren();rail.hidden=!rows.size;schedule();
+ };
 }
 const resultRail=nodeCopyRail($('result'),$('result-node-rail')),inspectRail=nodeCopyRail($('inspect-code'),$('inspect-node-rail'));
 
+let resultLines=[],resultFolds=[],collapsedFolds=new Set(),visibleResultRows=[];
+// As with the copy rail, draw controls only for rows currently in the viewport.
+const foldRail=(()=>{
+ const editor=$('result'),rail=$('result-fold-rail');let entries=new Map(),frame=0;
+ function draw(){
+  frame=0;rail.replaceChildren();if(!entries.size||!editor.clientHeight)return;
+  const style=getComputedStyle(editor),height=parseFloat(style.lineHeight),top=parseFloat(style.paddingTop)-editor.scrollTop;
+  const start=Math.max(0,Math.floor(-top/height)),end=Math.ceil((editor.clientHeight-top)/height);
+  for(let row=start;row<end;row++){
+   const range=entries.get(row);if(!range)continue;
+   const collapsed=collapsedFolds.has(range.start),button=document.createElement('button');
+   button.type='button';button.className='node-fold';button.textContent=collapsed?'▸':'▾';
+   button.setAttribute('aria-expanded',String(!collapsed));
+   button.setAttribute('aria-label',(collapsed?'展开':'折叠')+'第 '+(range.start+1)+' 行的'+range.kind);
+   button.title=(collapsed?'展开':'折叠')+' '+range.kind+'（'+(range.end-range.start+1)+' 行）';
+   button.style.top=(top+row*height)+'px';button.style.height=height+'px';
+   button.onclick=()=>{
+    const position=row*height+parseFloat(style.paddingTop)-editor.scrollTop;
+    if(collapsed)collapsedFolds.delete(range.start);else collapsedFolds.add(range.start);
+    renderFoldedResult();
+    // Keep the toggled line in place when removing rows changes scroll height.
+    const next=visibleResultRows.indexOf(range.start);
+    editor.scrollTop=Math.max(0,next*height+parseFloat(style.paddingTop)-position);
+    $('output-lines').scrollTop=editor.scrollTop;updateProgress('output');schedule();
+   };
+   rail.append(button);
+  }
+ }
+ function schedule(){if(!frame)frame=requestAnimationFrame(draw)}
+ editor.addEventListener('scroll',schedule,{passive:true});new ResizeObserver(schedule).observe(editor);
+ return ()=>{
+  const starts=new Map(resultFolds.map(range=>[range.start,range]));
+  entries=new Map(visibleResultRows.flatMap((original,visible)=>starts.has(original)?[[visible,starts.get(original)]]:[]));
+  rail.hidden=!resultFolds.length;schedule();
+ };
+})();
+
 function renderResult(){
- resultRail(type==="JSON"?output:"");
- $('result').textContent=output||'格式化后的内容会显示在这里。';
- if(output&&type==='JSON'&&output.length<300000){$('result').innerHTML=output.replace(/"(?:\\[\s\S]|[^"\\])*"\s*:|"(?:\\[\s\S]|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[&<>]/g,token=>{if(/^[&<>]$/.test(token))return escapeHTML(token);const cls=token.startsWith('"')?(token.trimEnd().endsWith(':')?'tok-key':'tok-string'):/^(true|false|null)$/.test(token)?'tok-literal':'tok-number';return '<span class="'+cls+'">'+escapeHTML(token)+'</span>'})}
- $('output-lines').textContent=Array.from({length:Math.min(lines(output),20000)},(_,i)=>i+1).join('\n');$('output-info').textContent=output?output.length.toLocaleString()+' 字符 · '+lines(output)+' 行':'等待格式化';$('inspect').disabled=!output;$('copy').disabled=!output;$('download').disabled=!output;updateProgress('output');
+ resultLines=output.split('\n');resultFolds=output?FormatCore.foldingRanges(output,type):[];collapsedFolds=new Set();
+ $('collapse-all').disabled=!resultFolds.length;$('expand-all').disabled=!resultFolds.length;
+ $('inspect').disabled=!output;$('copy').disabled=!output;$('download').disabled=!output;
+ $('result').scrollTop=0;$('output-lines').scrollTop=0;renderFoldedResult();
 }
+function renderFoldedResult(){
+ const view=FormatCore.foldedView(resultLines,resultFolds,collapsedFolds);visibleResultRows=view.rows;
+ $('result').textContent=output?view.text:'格式化后的内容会显示在这里。';
+ if(output&&type==='JSON'&&output.length<300000){$('result').innerHTML=view.text.replace(/"(?:\\[\s\S]|[^"\\])*"\s*:|"(?:\\[\s\S]|[^"\\])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[&<>]/g,token=>{if(/^[&<>]$/.test(token))return escapeHTML(token);const cls=token.startsWith('"')?(token.trimEnd().endsWith(':')?'tok-key':'tok-string'):/^(true|false|null)$/.test(token)?'tok-literal':'tok-number';return '<span class="'+cls+'">'+escapeHTML(token)+'</span>'})}
+ $('output-lines').textContent=visibleResultRows.map(row=>row+1).join('\n');
+ $('output-info').textContent=output?output.length.toLocaleString()+' 字符 · '+resultLines.length+' 行'+(visibleResultRows.length<resultLines.length?' · 显示 '+visibleResultRows.length+' 行':''):'等待格式化';
+ resultRail(type==='JSON'?output:'',visibleResultRows);foldRail();updateProgress('output');
+}
+$('collapse-all').onclick=()=>{collapsedFolds=new Set(resultFolds.map(range=>range.start));renderFoldedResult();$('result').scrollTop=0;$('output-lines').scrollTop=0;updateProgress('output')};
+$('expand-all').onclick=()=>{collapsedFolds.clear();renderFoldedResult();$('result').scrollTop=0;$('output-lines').scrollTop=0;updateProgress('output')};
 function format(compress=false){const text=$('source').value;if(!text.trim()){status('请先输入内容。',true);return false}if(text.length>5e6){status('内容超过 5 MB 上限。',true);return false}try{output=type==='JSON'?FormatCore.formatJSON(text,compress?0:Number($('indent').value)):FormatCore.formatXML(text,Number($('indent').value));renderResult();status(compress?'JSON 已压缩 · 数字原文保留':'格式化完成 · 校验通过');return true}catch(e){output='';renderResult();status('格式错误：'+e.message,true);return false}}
 function draft(){clearTimeout(draftTimer);draftTimer=setTimeout(()=>{try{localStorage.setItem(DRAFT,JSON.stringify({content:$('source').value,type}))}catch(e){}},500)}
 function changed(){dirty=true;output='';renderResult();updateInput();$('saved-info').textContent='有未保存修改';draft()}
