@@ -38,6 +38,8 @@ function formatJSON(source,spaces=2){
     else if(token===',')out+=',\n'+pad();else if(token===':')out+=': ';else out+=token;
   });return out;
 }
+// Escape the compact source rather than parsed values, preserving large numbers.
+function stringifyJSON(source){return JSON.stringify(formatJSON(source,0))}
 // Log output sometimes escapes only the XML attribute delimiters. Leave character
 // data, CDATA, comments and correctly quoted attributes byte-for-byte intact.
 function repairXMLAttributes(source){
@@ -271,5 +273,5 @@ function foldedView(lines,ranges,collapsed){
  return {text:visible.join('\n'),rows};
 }
 
-const api={foldingRanges,foldedView,copyableLines,jsonChildren,xmlChildren,repairXMLAttributes,formatJSON,formatXML,validateBackup,restoreQuotes,normalizeJSON,trashFolder,trashDocument,restoreTrash,mergeBackup};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.FormatCore=api;
+const api={foldingRanges,foldedView,copyableLines,jsonChildren,xmlChildren,repairXMLAttributes,formatJSON,stringifyJSON,formatXML,validateBackup,restoreQuotes,normalizeJSON,trashFolder,trashDocument,restoreTrash,mergeBackup};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.FormatCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

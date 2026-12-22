@@ -46,7 +46,16 @@ const path=require('node:path');
   const download=await downloadEvent;
   assert.equal(fs.readFileSync(await download.path(),'utf8'),full);
 
+  // JSON stringification must escape the complete compact source, not round large numbers.
+  const compact='{"orderId":9007199254740993123,"desc":"测试","items":[{"num":5,"price":3.00}]}';
+  await page.locator('#source').fill('{ "orderId":9007199254740993123, "desc":"测试", "items":[{"num":5,"price":3.00}] }');
+  await page.locator('#stringify').click();
+  assert.equal(await getText(),JSON.stringify(compact));
+  await page.locator('#copy').click();assert.equal(await page.evaluate(()=>window.copied),JSON.stringify(compact));
+  assert.ok(await page.locator('#collapse-all').isDisabled());
+  await page.locator('#format').click();assert.ok((await getText()).includes('9007199254740993123'));
   await page.getByRole('button',{name:'XML',exact:true}).click();
+  assert.ok(await page.locator('#stringify').isDisabled());
   const xml='<?xml version="1.0"?><order note="a > b"><items><item id="1"/><item id="2"/></items><message><![CDATA[<fake> ] {]]></message><mixed>before <b>bold</b> after</mixed></order>';
   await page.locator('#source').fill(xml);await page.locator('#format').click();
   const fullXML=await getText();assert.ok(fullXML.includes('before <b>bold</b> after'));
